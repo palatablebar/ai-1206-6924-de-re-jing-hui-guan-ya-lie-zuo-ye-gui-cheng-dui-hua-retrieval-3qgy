@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from geothermal_well_rag.frac_cite_ledger import FracCiteLedgerService
-from geothermal_well_rag.frac_dialog_lexer import DialogTurn, FracDialogLexerService
+from geothermal_well_rag.frac_dialog_lexer import (
+    INQUIRY_HISTORICAL_REVOKED,
+    DialogTurn,
+    FracDialogLexerService,
+    LexerResult,
+)
 from geothermal_well_rag.geo_edition_vault import EditionMutationResult, GeoEditionVaultService
 from geothermal_well_rag.injection_rev_resolver import InjectionRevResolverService, RevisionNode
 from geothermal_well_rag.sqlite_store import SQLiteWalStore, sha256_digest
@@ -107,9 +113,16 @@ class GeothermalRagOrchestrator:
         self.rev_resolver.invalidate_cache(active.config_hash)
         self.ledger.invalidate_cache(active.config_hash)
 
-    def _latest_quantity(self, quantities: Sequence[Any], dim: str) -> float | None:
-        matched = [q.standard_value for q in quantities if q.dimension == dim]
+    @staticmethod
+    def _carried_value(lex_res: LexerResult, dim: str) -> float | None:
+        """Effective working-condition quantity: explicit this turn or inherited with decay."""
+        matched = [q.standard_value for q in lex_res.carried_quantities if q.dimension == dim]
         return matched[-1] if matched else None
+
+    @staticmethod
+    def _retrieval_term_weights(lex_res: LexerResult) -> dict[str, float]:
+        """Decayed history terms for weighted BM25; physical-quantity keys stay out of text retrieval."""
+        return {term: w for term, w in lex_res.history_term_weights.items() if ":" not in term}
 
     def check_acl(
         self,
@@ -138,9 +151,17 @@ class GeothermalRagOrchestrator:
         turns: Sequence[dict[str, Any] | str],
         query_utc: str = "2026-06-15T08:00:00Z",
         record_ledger: bool = True,
+        pre_issuance_hook: Callable[[], None] | None = None,
+        max_issuance_attempts: int = 3,
     ) -> dict[str, Any]:
-        """Execute full conversational geothermal SOP retrieval and issue verified checklist."""
-        edition = self.vault.get_active_edition()
+        """Execute full conversational geothermal SOP retrieval and issue verified checklist.
+
+        The recall is re-validated against the vault right before ledger issuance: if a
+        concurrent publish/revoke/rollback mutated the active edition in between, the stale
+        recall is discarded and recomputed on the fresh edition (bounded by
+        ``max_issuance_attempts``). ``pre_issuance_hook`` is a concurrency test seam invoked
+        between grounding and re-validation.
+        """
         dialog_turns = [
             DialogTurn(
                 turn_id=str(t.get("turn_id", f"turn_{idx + 1}")),
@@ -151,78 +172,139 @@ class GeothermalRagOrchestrator:
             for idx, t in enumerate(turns)
         ]
         lex_res = self.lexer.lex_conversation(dialog_turns)
-
         principal = OperatorPrincipal.from_dict(operator_dict)
-        acl_records = [ClauseAclRecord.from_dict(c) for c in edition.clauses]
-        acl_outcome = self.acl_pruner.prune_clauses(
-            principal=principal,
-            records=acl_records,
-            query_utc=query_utc,
-            requested_ops=lex_res.inferred_ops,
-            requested_zones=lex_res.inferred_zones,
-            config_hash=edition.config_hash,
+
+        req_p = self._carried_value(lex_res, "pressure")
+        req_t = self._carried_value(lex_res, "temperature")
+        req_q = self._carried_value(lex_res, "flow_rate")
+        term_weights = self._retrieval_term_weights(lex_res)
+        historical_inquiry = lex_res.inquiry_mode == INQUIRY_HISTORICAL_REVOKED
+        working_condition = lex_res.working_condition.to_dict()
+        # Follow-up turns are elliptical by design: the OOD lexical-support gate must
+        # judge the query together with the inherited (decayed) context terms.
+        inherited_context = sorted(t for t, w in term_weights.items() if w >= 0.5)
+        ood_query_text = (
+            f"{lex_res.normalized_text} {' '.join(inherited_context)}"
+            if inherited_context
+            else lex_res.normalized_text
         )
 
-        rev_nodes = [
-            RevisionNode.from_dict({**c, "edition_id": edition.edition_id})
-            for c in edition.clauses
-        ]
-        rev_res = self.rev_resolver.resolve_lineage(
-            rev_nodes,
-            strict_acyclic=False,
-            config_hash=edition.config_hash,
-        )
-
-        permitted_set = set(acl_outcome.permitted_clause_ids)
-        active_set = set(rev_res.active_clause_ids)
-        blocked_ids = {b.clause_id for b in rev_res.blocked_clauses}
-        clause_by_id = {str(c["clause_id"]): c for c in edition.clauses}
-
-        authorized_pool = [
-            ClauseCorpusItem.from_dict(clause_by_id[cid])
-            for cid in sorted(permitted_set & active_set)
-            if cid in clause_by_id
-        ]
-
-        req_p = self._latest_quantity(lex_res.quantities, "pressure")
-        req_t = self._latest_quantity(lex_res.quantities, "temperature")
-        req_q = self._latest_quantity(lex_res.quantities, "flow_rate")
-
-        fusion_report = self.fuser.fuse_candidates(
-            query_text=lex_res.normalized_text,
-            corpus=authorized_pool,
-            query_pressure_mpa=req_p,
-            query_temp_degc=req_t,
-            query_flow_m3h=req_q,
-            query_zones=lex_res.inferred_zones,
-            query_ops=lex_res.inferred_ops,
-        )
-
-        evidence_list = [
-            SourceClauseEvidence(
-                clause_id=hit.clause_id,
-                sop_id=hit.sop_id,
-                well_zone=hit.well_zone,
-                title=str(clause_by_id[hit.clause_id].get("title", "")),
-                body=str(clause_by_id[hit.clause_id].get("body", "")),
-                pressure_limit_mpa=float(clause_by_id[hit.clause_id].get("pressure_limit_mpa", 0.0)),
-                temp_limit_degc=float(clause_by_id[hit.clause_id].get("temp_limit_degc", 0.0)),
-                flow_limit_m3h=float(clause_by_id[hit.clause_id].get("flow_limit_m3h", 0.0)),
-                calibrated_logit=hit.calibrated_logit,
-                matched_terms=hit.matched_terms,
-                status=str(clause_by_id[hit.clause_id].get("status", "ACTIVE")).upper(),
+        stale_recalls: list[dict[str, Any]] = []
+        max_attempts = max(1, int(max_issuance_attempts))
+        attempt = 0
+        while True:
+            attempt += 1
+            edition = self.vault.get_active_edition()
+            acl_records = [ClauseAclRecord.from_dict(c) for c in edition.clauses]
+            acl_outcome = self.acl_pruner.prune_clauses(
+                principal=principal,
+                records=acl_records,
+                query_utc=query_utc,
+                requested_ops=lex_res.inferred_ops,
+                requested_zones=lex_res.inferred_zones,
+                config_hash=edition.config_hash,
             )
-            for hit in fusion_report.hits
-        ]
 
-        grounded = self.grounder.build_and_verify_checklist(
-            query_text=lex_res.normalized_text,
-            evidence_list=evidence_list,
-            blocked_clause_ids=blocked_ids,
-            requested_pressure_mpa=req_p,
-            requested_temp_degc=req_t,
-            requested_flow_m3h=req_q,
-        )
+            rev_nodes = [
+                RevisionNode.from_dict({**c, "edition_id": edition.edition_id})
+                for c in edition.clauses
+            ]
+            rev_res = self.rev_resolver.resolve_lineage(
+                rev_nodes,
+                strict_acyclic=False,
+                config_hash=edition.config_hash,
+            )
+
+            permitted_set = set(acl_outcome.permitted_clause_ids)
+            active_set = set(rev_res.active_clause_ids)
+            blocked_ids = {b.clause_id for b in rev_res.blocked_clauses}
+            clause_by_id = {str(c["clause_id"]): c for c in edition.clauses}
+
+            authorized_pool = [
+                ClauseCorpusItem.from_dict(clause_by_id[cid])
+                for cid in sorted(permitted_set & active_set)
+                if cid in clause_by_id
+            ]
+
+            fusion_report = self.fuser.fuse_candidates(
+                query_text=lex_res.normalized_text,
+                corpus=authorized_pool,
+                query_pressure_mpa=req_p,
+                query_temp_degc=req_t,
+                query_flow_m3h=req_q,
+                query_zones=lex_res.inferred_zones,
+                query_ops=lex_res.inferred_ops,
+                query_term_weights=term_weights,
+            )
+
+            evidence_list = [
+                SourceClauseEvidence(
+                    clause_id=hit.clause_id,
+                    sop_id=hit.sop_id,
+                    well_zone=hit.well_zone,
+                    title=str(clause_by_id[hit.clause_id].get("title", "")),
+                    body=str(clause_by_id[hit.clause_id].get("body", "")),
+                    pressure_limit_mpa=float(clause_by_id[hit.clause_id].get("pressure_limit_mpa", 0.0)),
+                    temp_limit_degc=float(clause_by_id[hit.clause_id].get("temp_limit_degc", 0.0)),
+                    flow_limit_m3h=float(clause_by_id[hit.clause_id].get("flow_limit_m3h", 0.0)),
+                    calibrated_logit=hit.calibrated_logit,
+                    matched_terms=hit.matched_terms,
+                    status=str(clause_by_id[hit.clause_id].get("status", "ACTIVE")).upper(),
+                )
+                for hit in fusion_report.hits
+            ]
+
+            grounded = self.grounder.build_and_verify_checklist(
+                query_text=ood_query_text,
+                evidence_list=evidence_list,
+                blocked_clause_ids=blocked_ids,
+                requested_pressure_mpa=req_p,
+                requested_temp_degc=req_t,
+                requested_flow_m3h=req_q,
+                historical_inquiry=historical_inquiry,
+                working_condition=working_condition,
+            )
+
+            if pre_issuance_hook is not None:
+                pre_issuance_hook()
+
+            fresh = self.vault.get_active_edition()
+            if fresh.config_hash == edition.config_hash:
+                break
+
+            # Concurrent edition mutation between recall and issuance: the old recall
+            # results are invalid and must never reach the issued checklist.
+            fresh_status = {
+                str(c["clause_id"]): str(c.get("status", "ACTIVE")).upper() for c in fresh.clauses
+            }
+            stale_recalls.append(
+                {
+                    "attempt": attempt,
+                    "recalled_edition_version": edition.version_num,
+                    "recalled_config_hash": edition.config_hash,
+                    "superseding_edition_version": fresh.version_num,
+                    "discarded_cited_clause_ids": list(grounded.cited_clause_ids),
+                    "invalidated_cited_clause_ids": [
+                        cid for cid in grounded.cited_clause_ids if fresh_status.get(cid) != "ACTIVE"
+                    ],
+                }
+            )
+            if attempt >= max_attempts:
+                grounded = dataclasses.replace(
+                    grounded,
+                    decision="ABSTAIN_EDITION_MUTATED",
+                    checklist_items=(),
+                    cited_clause_ids=(),
+                    parameter_warnings=tuple(grounded.parameter_warnings)
+                    + ("EDITION_MUTATED_BEFORE_ISSUANCE: recall invalidated by concurrent edition mutation",),
+                )
+                edition = fresh
+                blocked_ids = {
+                    str(c["clause_id"])
+                    for c in fresh.clauses
+                    if str(c.get("status", "ACTIVE")).upper() in {"REVOKED", "DEPRECATED", "SUPERSEDED"}
+                }
+                break
 
         zone_label = ",".join(lex_res.inferred_zones) if lex_res.inferred_zones else "MULTI_ZONE"
         receipt_dict: dict[str, Any] | None = None
@@ -237,6 +319,10 @@ class GeothermalRagOrchestrator:
                 verdict=grounded.decision,
                 payload={
                     "edition_version": edition.version_num,
+                    "working_condition": working_condition,
+                    "inquiry_mode": lex_res.inquiry_mode,
+                    "issuance_attempts": attempt,
+                    "stale_recalls": list(stale_recalls),
                     "checklist_items": [i.to_dict() for i in grounded.checklist_items],
                     "warnings": list(grounded.parameter_warnings),
                 },
@@ -247,6 +333,10 @@ class GeothermalRagOrchestrator:
             "edition_version": edition.version_num,
             "edition_id": edition.edition_id,
             "config_hash": edition.config_hash,
+            "working_condition": working_condition,
+            "inquiry_mode": lex_res.inquiry_mode,
+            "issuance_attempts": attempt,
+            "stale_recalls": stale_recalls,
             "lexer": lex_res.to_dict(),
             "acl_prune": acl_outcome.to_dict(),
             "revision_dag": rev_res.to_dict(),

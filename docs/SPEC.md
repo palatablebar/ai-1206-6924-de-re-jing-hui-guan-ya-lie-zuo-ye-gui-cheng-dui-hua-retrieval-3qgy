@@ -41,3 +41,11 @@
 
 - `geo_edition_vault` 所有写事务采用 `BEGIN IMMEDIATE` 锁，校验 `expected_version == active_version` 后递增 `version_num` 并刷新 `config_hash`。
 - `well_rag_eval` 对空相关集返回 `EMPTY_RELEVANT_SET`（不计入 Recall@K 除数）、空预测返回 `EMPTY_PREDICTIONS`、全负桶返回 `ALL_NEGATIVE_BUCKET`，杜绝 `0/0` 异常。
+
+## 7. 多轮工况继承与签发复核契约
+
+- **工况核对单**：每次签发的核对单（`grounding.working_condition`、台账 `payload.working_condition`）必须写明此次采用的工况：井号、井区、工序、泵压/井温/排量，逐字段标注来源（`explicit` / `inherited` / `reset` / `missing`）、来源轮次与衰减权重。
+- **追问沿用**：追问省略的条件按"最近一轮优先"沿用前文，衰减权重为 `carry_decay^depth`；井温等物理量沿用后同时进入工况向量坐标与加权 BM25 检索词（权重 `< 0.5` 的衰减词不计入 `matched_terms`）。
+- **换工序裁决**：同井换工序（当前轮显式工序与前文工序集合不相交）判定为 `PROCEDURE_SWITCH`：井级条件（井号、井区、井温）继续沿用；工序级条件（泵压、排量）重置为 `reset` 且不得进入召回与越限告警；旧工序关键词与旧工况数值键从衰减检索词中剔除。显式换井（`WELL_SWITCH`）时全部条件与历史检索词重置。
+- **废止问询免告警**：问询模式为 `HISTORICAL_REVOKED`（含废止/作废/旧版等关键词且无作业请求措辞）时，引用的旧数值仅作历史引文，不触发 `PRESSURE/TEMP/FLOW_EXCEEDS_LIMIT` 越限告警，并记录 `HISTORICAL_REVOKED_LIMIT_INQUIRY` 说明；一旦出现作业请求措辞即回到普通模式，告警恢复。
+- **签发前复核**：召回与台账签发之间若发生并发发布/作废/回滚（`config_hash` 变化），旧版召回结果立即失效并在新版本中重算，重试上限 `max_issuance_attempts`；耗尽则签发 `ABSTAIN_EDITION_MUTATED` 零引用核对单。失效的召回与引用记入 `stale_recalls` 审计，任何情况下核对单不得引用已撤下条款。

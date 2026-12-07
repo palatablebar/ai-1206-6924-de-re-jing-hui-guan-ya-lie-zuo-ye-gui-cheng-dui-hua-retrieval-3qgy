@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from geothermal_well_rag.well_clause_fuser.contracts import (
     ClauseCorpusItem,
@@ -125,7 +125,7 @@ class WellClauseFuserService:
 
     def _compute_bm25_scores(
         self,
-        query_tokens: list[str],
+        weighted_query_tokens: Mapping[str, float],
         corpus: Sequence[ClauseCorpusItem],
     ) -> dict[str, tuple[float, tuple[str, ...]]]:
         n_docs = len(corpus)
@@ -144,7 +144,7 @@ class WellClauseFuserService:
                 df[term] = df.get(term, 0) + 1
 
         avg_dl = max(total_len / n_docs, 1.0)
-        q_set = sorted(set(query_tokens))
+        q_terms = sorted(weighted_query_tokens)
         scores: dict[str, tuple[float, tuple[str, ...]]] = {}
 
         k1 = self.config.bm25_k1
@@ -158,17 +158,36 @@ class WellClauseFuserService:
 
             raw_score = 0.0
             matched: list[str] = []
-            for qt in q_set:
+            for qt in q_terms:
                 tf = tf_map.get(qt, 0)
                 if tf == 0:
                     continue
-                matched.append(qt)
+                weight = weighted_query_tokens[qt]
+                if weight >= 0.5:
+                    matched.append(qt)
                 doc_freq = df.get(qt, 0)
                 idf = math.log((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0)
                 denom = tf + k1 * (1.0 - b + b * (dl / avg_dl))
-                raw_score += idf * ((tf * (k1 + 1.0)) / max(denom, 1e-12))
+                raw_score += weight * idf * ((tf * (k1 + 1.0)) / max(denom, 1e-12))
             scores[item.clause_id] = (raw_score * self.config.bm25_scale_multiplier, tuple(matched))
         return scores
+
+    @staticmethod
+    def _build_weighted_query_tokens(
+        query_text: str,
+        query_term_weights: Mapping[str, float] | None,
+    ) -> dict[str, float]:
+        """Merge current-turn tokens (weight 1.0) with decayed inherited history terms."""
+        weighted: dict[str, float] = {}
+        for tok in tokenize_geothermal(query_text):
+            weighted[tok] = 1.0
+        for term, raw_w in (query_term_weights or {}).items():
+            weight = min(max(float(raw_w), 0.0), 1.0)
+            if weight <= 0.0:
+                continue
+            for tok in tokenize_geothermal(term):
+                weighted[tok] = max(weighted.get(tok, 0.0), weight)
+        return weighted
 
     def fuse_candidates(
         self,
@@ -180,13 +199,14 @@ class WellClauseFuserService:
         query_zones: Sequence[str] = (),
         query_ops: Sequence[str] = (),
         top_k: int | None = None,
+        query_term_weights: Mapping[str, float] | None = None,
     ) -> FusionReport:
         """Fuse BM25 and regime cosine rankings using scale-invariant RRF and IPS weights."""
         if not corpus:
             return FusionReport(hits=(), candidate_pool_size=0, empty_pool=True, status_code="EMPTY_AUTHORIZED_POOL")
 
-        query_tokens = tokenize_geothermal(query_text)
-        bm25_map = self._compute_bm25_scores(query_tokens, corpus)
+        weighted_query_tokens = self._build_weighted_query_tokens(query_text, query_term_weights)
+        bm25_map = self._compute_bm25_scores(weighted_query_tokens, corpus)
 
         q_vec = build_regime_vector(
             query_text,

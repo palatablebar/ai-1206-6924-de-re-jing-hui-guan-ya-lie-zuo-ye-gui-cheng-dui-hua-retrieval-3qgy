@@ -118,6 +118,7 @@ class GroundedChecklistResult:
     cited_clause_ids: tuple[str, ...]
     revoked_citation_count: int
     parameter_warnings: tuple[str, ...] = field(default_factory=tuple)
+    working_condition: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,4 +129,5 @@ class GroundedChecklistResult:
             "cited_clause_ids": list(self.cited_clause_ids),
             "revoked_citation_count": self.revoked_citation_count,
             "parameter_warnings": list(self.parameter_warnings),
+            "working_condition": dict(self.working_condition),
         }

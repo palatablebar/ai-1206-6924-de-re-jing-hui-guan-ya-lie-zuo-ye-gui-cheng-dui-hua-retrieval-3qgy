@@ -236,10 +236,13 @@ class ThermalGroundCheckService:
         requested_temp_degc: float | None = None,
         requested_flow_m3h: float | None = None,
         max_items: int = 3,
+        historical_inquiry: bool = False,
+        working_condition: dict | None = None,
     ) -> GroundedChecklistResult:
         """Check Helmholtz OOD gate and produce sentence-verified fracturing checklist."""
         logits = [ev.calibrated_logit for ev in evidence_list]
         ood = self.assess_ood(logits, evidence_list, query_text=query_text)
+        condition_payload = dict(working_condition or {})
         if ood.is_ood:
             return GroundedChecklistResult(
                 decision="ABSTAIN_OOD",
@@ -249,12 +252,22 @@ class ThermalGroundCheckService:
                 cited_clause_ids=(),
                 revoked_citation_count=0,
                 parameter_warnings=("QUERY_ABSTAINED_OOD_OR_NO_AUTHORIZED_SOP",),
+                working_condition=condition_payload,
             )
 
         source_by_id = {ev.clause_id: ev for ev in evidence_list}
         verified: list[ChecklistSentence] = []
         rejected: list[ChecklistSentence] = []
         warnings: list[str] = []
+
+        requested_values = (requested_pressure_mpa, requested_temp_degc, requested_flow_m3h)
+        if historical_inquiry and any(v is not None for v in requested_values):
+            # Quoted abolished values are citations of history, not operating requests:
+            # they must not raise exceed-limit alarms against the active clause limits.
+            warnings.append(
+                "HISTORICAL_REVOKED_LIMIT_INQUIRY: quoted abolished values are historical "
+                "citations; exceed-limit alarms suppressed for this inquiry"
+            )
 
         for idx, ev in enumerate(evidence_list[:max_items], start=1):
             draft = ChecklistSentence(
@@ -274,18 +287,19 @@ class ThermalGroundCheckService:
             checked = self.verify_sentence(draft, source_by_id, blocked_clause_ids=blocked_clause_ids)
             if checked.verdict == GroundingVerdict.GROUNDED:
                 verified.append(checked)
-                if requested_pressure_mpa is not None and requested_pressure_mpa > ev.pressure_limit_mpa:
-                    warnings.append(
-                        f"PRESSURE_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_pressure_mpa:.2f} MPa > {ev.pressure_limit_mpa:.2f} MPa"
-                    )
-                if requested_temp_degc is not None and requested_temp_degc > ev.temp_limit_degc:
-                    warnings.append(
-                        f"TEMP_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_temp_degc:.2f} degC > {ev.temp_limit_degc:.2f} degC"
-                    )
-                if requested_flow_m3h is not None and requested_flow_m3h > ev.flow_limit_m3h:
-                    warnings.append(
-                        f"FLOW_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_flow_m3h:.2f} m3/h > {ev.flow_limit_m3h:.2f} m3/h"
-                    )
+                if not historical_inquiry:
+                    if requested_pressure_mpa is not None and requested_pressure_mpa > ev.pressure_limit_mpa:
+                        warnings.append(
+                            f"PRESSURE_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_pressure_mpa:.2f} MPa > {ev.pressure_limit_mpa:.2f} MPa"
+                        )
+                    if requested_temp_degc is not None and requested_temp_degc > ev.temp_limit_degc:
+                        warnings.append(
+                            f"TEMP_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_temp_degc:.2f} degC > {ev.temp_limit_degc:.2f} degC"
+                        )
+                    if requested_flow_m3h is not None and requested_flow_m3h > ev.flow_limit_m3h:
+                        warnings.append(
+                            f"FLOW_EXCEEDS_LIMIT({ev.clause_id}): requested {requested_flow_m3h:.2f} m3/h > {ev.flow_limit_m3h:.2f} m3/h"
+                        )
             else:
                 rejected.append(checked)
 
@@ -300,4 +314,5 @@ class ThermalGroundCheckService:
             cited_clause_ids=cited,
             revoked_citation_count=revoked_hits,
             parameter_warnings=tuple(warnings),
+            working_condition=condition_payload,
         )

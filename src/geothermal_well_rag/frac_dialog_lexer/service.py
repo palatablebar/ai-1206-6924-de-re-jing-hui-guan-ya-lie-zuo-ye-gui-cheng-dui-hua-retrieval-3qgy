@@ -7,17 +7,30 @@ import unicodedata
 from typing import Sequence
 
 from geothermal_well_rag.frac_dialog_lexer.contracts import (
+    ABOLISH_INQUIRY_KEYWORDS,
+    CONDITION_DIMENSIONS,
     FLOW_TO_M3H,
+    INQUIRY_HISTORICAL_REVOKED,
+    INQUIRY_NORMAL,
+    OPERATING_REQUEST_KEYWORDS,
     OPERATION_KEYWORDS,
     PRESSURE_TO_MPA,
+    PROCEDURE_SCOPED_DIMENSIONS,
+    REGIME_INITIAL,
+    REGIME_PROCEDURE_SWITCH,
+    REGIME_SAME_CONTEXT,
+    REGIME_WELL_SWITCH,
     WELL_ZONE_ALIASES,
     ZERO_WIDTH_CHARS,
+    CarriedQuantity,
     CharByteSpan,
+    ConditionField,
     CorefHint,
     DialogTurn,
     LexerResult,
     LexerToken,
     NormalizedQuantity,
+    WorkingCondition,
 )
 
 
@@ -128,6 +141,33 @@ def _convert_quantity(val: float, unit_raw: str) -> tuple[str, float, str] | Non
     return None
 
 
+def _latest_quantity_of(quantities: Sequence[NormalizedQuantity], dim: str) -> NormalizedQuantity | None:
+    """Return the most recently mentioned quantity of a dimension within one turn."""
+    matched = [q for q in quantities if q.dimension == dim]
+    return matched[-1] if matched else None
+
+
+def _detect_inquiry_mode(norm_text: str) -> str:
+    """Classify a turn as historical revoked-limit inquiry vs normal operating dialog."""
+    if not any(kw in norm_text for kw in ABOLISH_INQUIRY_KEYWORDS):
+        return INQUIRY_NORMAL
+    if any(kw in norm_text for kw in OPERATING_REQUEST_KEYWORDS):
+        return INQUIRY_NORMAL
+    return INQUIRY_HISTORICAL_REVOKED
+
+
+def _is_procedure_bound_term(term: str, effective_ops: Sequence[str]) -> bool:
+    """Decide whether a history retrieval term belongs to the old procedure's regime."""
+    lowered = term.lower()
+    for dim in PROCEDURE_SCOPED_DIMENSIONS:
+        if lowered.startswith(f"{dim}:"):
+            return True
+    for kw, op_name in OPERATION_KEYWORDS.items():
+        if kw in lowered and op_name not in effective_ops:
+            return True
+    return False
+
+
 class FracDialogLexerService:
     """Multi-turn geothermal well fracturing lexer preserving raw character and UTF-8 byte spans."""
 
@@ -191,6 +231,46 @@ class FracDialogLexerService:
             key = f"{q.dimension}:{round(q.standard_value, 1)}{q.standard_unit}"
             weighted[key] = 1.25
 
+        carried = tuple(
+            CarriedQuantity(
+                dimension=q.dimension,
+                standard_value=q.standard_value,
+                standard_unit=q.standard_unit,
+                source_turn_id="",
+                decay_weight=1.0,
+                inherited=False,
+            )
+            for q in quantities
+        )
+        condition_fields = [
+            ConditionField("well_id", ",".join(well_ids), "explicit" if well_ids else "missing", "", 1.0 if well_ids else 0.0),
+            ConditionField(
+                "well_zone",
+                ",".join(inferred_zones),
+                "explicit" if inferred_zones else "missing",
+                "",
+                1.0 if inferred_zones else 0.0,
+            ),
+            ConditionField(
+                "operation",
+                ",".join(inferred_ops),
+                "explicit" if inferred_ops else "missing",
+                "",
+                1.0 if inferred_ops else 0.0,
+            ),
+        ]
+        for dim in CONDITION_DIMENSIONS:
+            q = _latest_quantity_of(quantities, dim)
+            condition_fields.append(
+                ConditionField(
+                    dim,
+                    f"{round(q.standard_value, 6)} {q.standard_unit}" if q is not None else "",
+                    "explicit" if q is not None else "missing",
+                    "",
+                    1.0 if q is not None else 0.0,
+                )
+            )
+
         return LexerResult(
             raw_text=raw_text,
             normalized_text=norm_text,
@@ -201,6 +281,10 @@ class FracDialogLexerService:
             inferred_ops=tuple(inferred_ops),
             coref_hints=(),
             weighted_terms=weighted,
+            carried_quantities=carried,
+            history_term_weights={},
+            working_condition=WorkingCondition(regime=REGIME_INITIAL, fields=tuple(condition_fields)),
+            inquiry_mode=_detect_inquiry_mode(norm_text),
         )
 
     def lex_conversation(self, turns: Sequence[DialogTurn | str]) -> LexerResult:
@@ -215,32 +299,170 @@ class FracDialogLexerService:
         window = dialog_turns[-self.max_history_turns :]
         per_turn = [(t, self.lex_turn(t.raw_text)) for t in window]
         current_turn, current_res = per_turn[-1]
+        history = list(reversed(per_turn[:-1]))  # nearest previous turn first
 
-        merged_wells = list(current_res.well_ids)
-        merged_zones = list(current_res.inferred_zones)
-        merged_ops = list(current_res.inferred_ops)
+        def nearest(attr: str) -> tuple[list[str], str, int]:
+            for depth, (prev_turn, prev_res) in enumerate(history, start=1):
+                vals = list(getattr(prev_res, attr))
+                if vals:
+                    return vals, prev_turn.turn_id, depth
+            return [], "", 0
+
+        hist_wells, hist_wells_turn, hist_wells_depth = nearest("well_ids")
+        hist_zones, hist_zones_turn, hist_zones_depth = nearest("inferred_zones")
+        hist_ops, hist_ops_turn, hist_ops_depth = nearest("inferred_ops")
+
+        cur_wells = list(current_res.well_ids)
+        cur_zones = list(current_res.inferred_zones)
+        cur_ops = list(current_res.inferred_ops)
+
+        well_switch = bool(cur_wells) and bool(hist_wells) and set(cur_wells).isdisjoint(hist_wells)
+        proc_switch = (
+            not well_switch
+            and bool(cur_ops)
+            and bool(hist_ops)
+            and set(cur_ops).isdisjoint(hist_ops)
+        )
+        if not history:
+            regime = REGIME_INITIAL
+        elif well_switch:
+            regime = REGIME_WELL_SWITCH
+        elif proc_switch:
+            regime = REGIME_PROCEDURE_SWITCH
+        else:
+            regime = REGIME_SAME_CONTEXT
+
+        merged_wells = list(cur_wells)
+        merged_zones = list(cur_zones)
+        merged_ops = list(cur_ops)
         coref_hints: list[CorefHint] = []
-        weighted = dict(current_res.weighted_terms)
+        condition_fields: list[ConditionField] = []
 
-        for depth, (prev_turn, prev_res) in enumerate(reversed(per_turn[:-1]), start=1):
-            decay = self.carry_decay ** depth
-            if not current_res.well_ids:
-                for wid in prev_res.well_ids:
-                    if wid not in merged_wells:
-                        merged_wells.append(wid)
-                        coref_hints.append(CorefHint("well_id", wid, prev_turn.turn_id, round(decay, 4)))
-            if not current_res.inferred_zones:
-                for zone in prev_res.inferred_zones:
-                    if zone not in merged_zones:
-                        merged_zones.append(zone)
-                        coref_hints.append(CorefHint("well_zone", zone, prev_turn.turn_id, round(decay, 4)))
-            if not current_res.inferred_ops:
-                for op in prev_res.inferred_ops:
-                    if op not in merged_ops:
-                        merged_ops.append(op)
-                        coref_hints.append(CorefHint("operation", op, prev_turn.turn_id, round(decay, 4)))
-            for term, w in prev_res.weighted_terms.items():
-                weighted[term] = max(weighted.get(term, 0.0), round(w * decay, 4))
+        # Well identity: inherited from the nearest turn that named a well.
+        if not cur_wells and hist_wells:
+            decay = round(self.carry_decay**hist_wells_depth, 4)
+            merged_wells = list(hist_wells)
+            coref_hints.append(CorefHint("well_id", ",".join(hist_wells), hist_wells_turn, decay))
+            condition_fields.append(ConditionField("well_id", ",".join(hist_wells), "inherited", hist_wells_turn, decay))
+        elif cur_wells:
+            condition_fields.append(ConditionField("well_id", ",".join(cur_wells), "explicit", current_turn.turn_id, 1.0))
+        else:
+            condition_fields.append(ConditionField("well_id", "", "missing", "", 0.0))
+
+        # Well zone is well-scoped: never inherited across an explicit well switch.
+        if not cur_zones and hist_zones and regime != REGIME_WELL_SWITCH:
+            decay = round(self.carry_decay**hist_zones_depth, 4)
+            merged_zones = list(hist_zones)
+            coref_hints.append(CorefHint("well_zone", ",".join(hist_zones), hist_zones_turn, decay))
+            condition_fields.append(ConditionField("well_zone", ",".join(hist_zones), "inherited", hist_zones_turn, decay))
+        elif cur_zones:
+            condition_fields.append(ConditionField("well_zone", ",".join(cur_zones), "explicit", current_turn.turn_id, 1.0))
+        else:
+            condition_fields.append(ConditionField("well_zone", "", "missing", "", 0.0))
+
+        # Operation context is conversation-level and survives even a well switch.
+        if not cur_ops and hist_ops:
+            decay = round(self.carry_decay**hist_ops_depth, 4)
+            merged_ops = list(hist_ops)
+            coref_hints.append(CorefHint("operation", ",".join(hist_ops), hist_ops_turn, decay))
+            condition_fields.append(ConditionField("operation", ",".join(hist_ops), "inherited", hist_ops_turn, decay))
+        elif cur_ops:
+            condition_fields.append(ConditionField("operation", ",".join(cur_ops), "explicit", current_turn.turn_id, 1.0))
+        else:
+            condition_fields.append(ConditionField("operation", "", "missing", "", 0.0))
+
+        effective_ops = merged_ops
+
+        # Physical quantities: explicit in current turn wins; otherwise inherit by scope.
+        carried: list[CarriedQuantity] = []
+        for dim in CONDITION_DIMENSIONS:
+            cur_q = _latest_quantity_of(current_res.quantities, dim)
+            if cur_q is not None:
+                carried.append(
+                    CarriedQuantity(dim, cur_q.standard_value, cur_q.standard_unit, current_turn.turn_id, 1.0, False)
+                )
+                condition_fields.append(
+                    ConditionField(
+                        dim,
+                        f"{round(cur_q.standard_value, 6)} {cur_q.standard_unit}",
+                        "explicit",
+                        current_turn.turn_id,
+                        1.0,
+                    )
+                )
+                continue
+
+            reset = regime == REGIME_WELL_SWITCH or (
+                dim in PROCEDURE_SCOPED_DIMENSIONS and regime == REGIME_PROCEDURE_SWITCH
+            )
+            if reset:
+                # Record the dropped stale value so the checklist shows the system's decision.
+                dropped_val = ""
+                dropped_turn = ""
+                for prev_turn, prev_res in history:
+                    q = _latest_quantity_of(prev_res.quantities, dim)
+                    if q is not None:
+                        dropped_val = f"{round(q.standard_value, 6)} {q.standard_unit}"
+                        dropped_turn = prev_turn.turn_id
+                        break
+                if dropped_val:
+                    condition_fields.append(ConditionField(dim, dropped_val, "reset", dropped_turn, 0.0))
+                else:
+                    condition_fields.append(ConditionField(dim, "", "missing", "", 0.0))
+                continue
+
+            inherited_q: CarriedQuantity | None = None
+            for depth, (prev_turn, prev_res) in enumerate(history, start=1):
+                q = _latest_quantity_of(prev_res.quantities, dim)
+                if q is not None:
+                    decay = round(self.carry_decay**depth, 4)
+                    inherited_q = CarriedQuantity(dim, q.standard_value, q.standard_unit, prev_turn.turn_id, decay, True)
+                    break
+            if inherited_q is not None:
+                carried.append(inherited_q)
+                val_label = f"{round(inherited_q.standard_value, 6)} {inherited_q.standard_unit}"
+                coref_hints.append(
+                    CorefHint(dim, val_label, inherited_q.source_turn_id, inherited_q.decay_weight)
+                )
+                condition_fields.append(
+                    ConditionField(dim, val_label, "inherited", inherited_q.source_turn_id, inherited_q.decay_weight)
+                )
+            else:
+                condition_fields.append(ConditionField(dim, "", "missing", "", 0.0))
+
+        # Decayed history retrieval terms; filtered by regime so a stale procedure's
+        # vocabulary and operating coordinates cannot distort the recall ranking.
+        history_weights: dict[str, float] = {}
+        if regime != REGIME_WELL_SWITCH:
+            for depth, (prev_turn, prev_res) in enumerate(history, start=1):
+                decay = round(self.carry_decay**depth, 4)
+                for term, w in prev_res.weighted_terms.items():
+                    if regime == REGIME_PROCEDURE_SWITCH and _is_procedure_bound_term(term, effective_ops):
+                        continue
+                    history_weights[term] = max(history_weights.get(term, 0.0), round(w * decay, 4))
+
+        weighted = dict(current_res.weighted_terms)
+        for term, w in history_weights.items():
+            weighted[term] = max(weighted.get(term, 0.0), w)
+
+        # Historical revoked-limit inquiry mode: explicit on this turn, else inherited
+        # from the nearest historical turn unless the current turn is an operating request.
+        inquiry_mode = current_res.inquiry_mode
+        if inquiry_mode == INQUIRY_NORMAL and regime != REGIME_WELL_SWITCH:
+            cur_operating = any(kw in current_res.normalized_text for kw in OPERATING_REQUEST_KEYWORDS)
+            if not cur_operating:
+                for depth, (prev_turn, prev_res) in enumerate(history, start=1):
+                    if prev_res.inquiry_mode == INQUIRY_HISTORICAL_REVOKED:
+                        inquiry_mode = INQUIRY_HISTORICAL_REVOKED
+                        coref_hints.append(
+                            CorefHint(
+                                "inquiry_mode",
+                                INQUIRY_HISTORICAL_REVOKED,
+                                prev_turn.turn_id,
+                                round(self.carry_decay**depth, 4),
+                            )
+                        )
+                        break
 
         return LexerResult(
             raw_text=current_res.raw_text,
@@ -252,4 +474,8 @@ class FracDialogLexerService:
             inferred_ops=tuple(merged_ops),
             coref_hints=tuple(coref_hints),
             weighted_terms=weighted,
+            carried_quantities=tuple(carried),
+            history_term_weights=history_weights,
+            working_condition=WorkingCondition(regime=regime, fields=tuple(condition_fields)),
+            inquiry_mode=inquiry_mode,
         )
