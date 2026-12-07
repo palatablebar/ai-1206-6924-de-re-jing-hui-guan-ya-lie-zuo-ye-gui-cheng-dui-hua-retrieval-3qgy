@@ -1,0 +1,59 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "DIRTY-DIALOG-01",
+      "description": "Mixed full-width ASCII, zero-width BOM/ZWSP, combining accents, emoji, bar/degC/L/min unit conversion, and elliptical follow-up turn",
+      "operator": {
+        "operator_id": "op_east_frac_01",
+        "allowed_zones": ["ZONE-EAST-REINJ", "ZONE-NORTH-HDR"],
+        "clearance_level": 3,
+        "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC", "THERMAL_STIMULATION"]
+      },
+      "turns": [
+        {
+          "turn_id": "t1",
+          "raw_text": "\ufeffＲＢ－０４井\u200b东区回灌压裂，井底１２８℃、泵压准备打到３８５ｂａｒ🔥？"
+        },
+        {
+          "turn_id": "t2",
+          "raw_text": "如果改用１８００Ｌ／ｍｉｎ排量（约１０８ｍ³／ｈ），旧版４２ＭＰａ能用吗？re\u0301inject"
+        }
+      ],
+      "query_utc": "2026-06-15T08:00:00+08:00"
+    },
+    {
+      "scenario_id": "DIRTY-DIALOG-02",
+      "description": "Cross-zone unauthorized inquiry against ZONE-PILOT-TEST and ZONE-SOUTH-FAULT",
+      "operator": {
+        "operator_id": "op_east_frac_01",
+        "allowed_zones": ["ZONE-EAST-REINJ", "ZONE-NORTH-HDR"],
+        "clearance_level": 3,
+        "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC"]
+      },
+      "turns": [
+        {
+          "turn_id": "t1",
+          "raw_text": "请查先导试验井区酸化预处理 72 MPa 和南区断裂带注水限压规程。"
+        }
+      ],
+      "query_utc": "2026-06-15T08:00:00Z"
+    },
+    {
+      "scenario_id": "DIRTY-DIALOG-03",
+      "description": "Out-of-domain noise query triggering Helmholtz free energy abstention",
+      "operator": {
+        "operator_id": "op_chief_all_00",
+        "allowed_zones": ["ZONE-NORTH-HDR", "ZONE-EAST-REINJ", "ZONE-SOUTH-FAULT", "ZONE-PILOT-TEST"],
+        "clearance_level": 4,
+        "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC", "ACID_PREFLUSH"]
+      },
+      "turns": [
+        {
+          "turn_id": "t1",
+          "raw_text": "帮我推荐周末露营烧烤菜单和便携咖啡机选购参数"
+        }
+      ],
+      "query_utc": "2026-06-15T08:00:00Z"
+    }
+  ]
+}

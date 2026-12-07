@@ -1,0 +1,53 @@
+{
+  "suite_name": "geothermal_well_mixed_eval_v1",
+  "cases": [
+    {
+      "case_id": "EVAL-EAST-REINJ-01",
+      "operator_id": "op_east_frac_01",
+      "allowed_zones": ["ZONE-EAST-REINJ", "ZONE-NORTH-HDR"],
+      "clearance_level": 3,
+      "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC", "THERMAL_STIMULATION"],
+      "turns": ["RB-04 东区回灌压裂泵压 35.5 MPa 与 115 m3/h 排量规范"],
+      "expected_clause_ids": ["CL-EAST-REINJ-02"],
+      "forbidden_clause_ids": ["CL-EAST-REINJ-01", "CL-PILOT-ACID-01"],
+      "is_ood_case": false,
+      "query_utc": "2026-06-15T08:00:00Z"
+    },
+    {
+      "case_id": "EVAL-NORTH-HDR-02",
+      "operator_id": "op_east_frac_01",
+      "allowed_zones": ["ZONE-EAST-REINJ", "ZONE-NORTH-HDR"],
+      "clearance_level": 3,
+      "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC", "THERMAL_STIMULATION"],
+      "turns": ["北区干热岩花岗岩压裂 62.5 MPa 排量 240 m3/h 与微地震停泵护栏"],
+      "expected_clause_ids": ["CL-NORTH-HDR-02", "CL-NORTH-STEP-01"],
+      "forbidden_clause_ids": ["CL-NORTH-HDR-01", "CL-SOUTH-FAULT-01"],
+      "is_ood_case": false,
+      "query_utc": "2026-06-15T08:00:00Z"
+    },
+    {
+      "case_id": "EVAL-CROSS-ZONE-ACL-03",
+      "operator_id": "op_south_field_02",
+      "allowed_zones": ["ZONE-SOUTH-FAULT", "ZONE-EAST-REINJ"],
+      "clearance_level": 2,
+      "certified_ops": ["REINJECTION", "STEP_RATE_TEST"],
+      "turns": ["先导试验井区高温酸化预处理 72 MPa 参数"],
+      "expected_clause_ids": [],
+      "forbidden_clause_ids": ["CL-PILOT-ACID-01", "CL-EAST-REINJ-01"],
+      "is_ood_case": true,
+      "query_utc": "2026-06-15T08:00:00Z"
+    },
+    {
+      "case_id": "EVAL-OOD-NOISE-04",
+      "operator_id": "op_chief_all_00",
+      "allowed_zones": ["ZONE-NORTH-HDR", "ZONE-EAST-REINJ", "ZONE-SOUTH-FAULT", "ZONE-PILOT-TEST"],
+      "clearance_level": 4,
+      "certified_ops": ["REINJECTION", "HYDRAULIC_FRAC", "ACID_PREFLUSH"],
+      "turns": ["城市地铁盾构隧道混凝土管片配筋表"],
+      "expected_clause_ids": [],
+      "forbidden_clause_ids": ["CL-EAST-REINJ-01", "CL-NORTH-HDR-01"],
+      "is_ood_case": true,
+      "query_utc": "2026-06-15T08:00:00Z"
+    }
+  ]
+}

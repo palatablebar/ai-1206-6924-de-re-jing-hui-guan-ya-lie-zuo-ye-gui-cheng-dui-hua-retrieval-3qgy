@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geothermal_well_rag"
+version = "0.1.0"
+description = "Geothermal well reinjection & fracturing SOP conversational retrieval with well-zone ACL and revision invalidation"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,22 @@
+services:
+  geothermal_well_rag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: geothermal_well_rag_6924
+    ports:
+      - "19424:8000"
+    environment:
+      GEOTHERMAL_DB_PATH: /app/data/geothermal_well_rag.sqlite3
+      GEOTHERMAL_HOST: 0.0.0.0
+      GEOTHERMAL_PORT: "8000"
+    volumes:
+      - geothermal_well_data:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  geothermal_well_data:

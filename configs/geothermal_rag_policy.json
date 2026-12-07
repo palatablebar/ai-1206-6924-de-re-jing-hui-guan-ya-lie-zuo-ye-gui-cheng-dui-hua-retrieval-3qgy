@@ -1,0 +1,30 @@
+{
+  "policy_version": "2026.12.01",
+  "rrf": {
+    "rrf_k": 60.0,
+    "bm25_k1": 1.5,
+    "bm25_b": 0.75,
+    "bm25_weight": 0.55,
+    "vector_weight": 0.45,
+    "ips_decay": 0.85,
+    "top_k": 5
+  },
+  "grounding": {
+    "temperature": 1.15,
+    "ood_energy_threshold": -1.35,
+    "min_confidence": 0.24,
+    "min_token_overlap": 0.12,
+    "pressure_tol_mpa": 0.05,
+    "temp_tol_degc": 0.5,
+    "flow_tol_m3h": 0.5
+  },
+  "acl": {
+    "default_timezone": "UTC",
+    "enforce_strict_half_open": true,
+    "reject_on_overlap": false
+  },
+  "dialog": {
+    "max_history_turns": 6,
+    "carry_decay": 0.85
+  }
+}

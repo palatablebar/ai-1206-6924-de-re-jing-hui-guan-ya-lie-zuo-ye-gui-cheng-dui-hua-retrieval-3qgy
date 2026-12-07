@@ -1,0 +1,72 @@
+{
+  "cyclic_revision_graph": [
+    {
+      "clause_id": "CL-CYCLE-A",
+      "edition_id": "ED-CYCLE",
+      "sop_family": "NORTH_HDR_FRAC",
+      "well_zone": "ZONE-NORTH-HDR",
+      "supersedes_ids": ["CL-CYCLE-C"],
+      "status": "ACTIVE",
+      "pressure_limit_mpa": 60.0,
+      "temp_limit_degc": 212.0,
+      "flow_limit_m3h": 220.0,
+      "published_utc": "2026-03-01T00:00:00Z",
+      "title": "北区干热岩压裂修订条文 A",
+      "body": "修订条文 A 引用 C，泵压 60.0 MPa。"
+    },
+    {
+      "clause_id": "CL-CYCLE-B",
+      "edition_id": "ED-CYCLE",
+      "sop_family": "NORTH_HDR_FRAC",
+      "well_zone": "ZONE-NORTH-HDR",
+      "supersedes_ids": ["CL-CYCLE-A"],
+      "status": "ACTIVE",
+      "pressure_limit_mpa": 61.0,
+      "temp_limit_degc": 214.0,
+      "flow_limit_m3h": 230.0,
+      "published_utc": "2026-04-01T00:00:00Z",
+      "title": "北区干热岩压裂修订条文 B",
+      "body": "修订条文 B 引用 A，泵压 61.0 MPa。"
+    },
+    {
+      "clause_id": "CL-CYCLE-C",
+      "edition_id": "ED-CYCLE",
+      "sop_family": "NORTH_HDR_FRAC",
+      "well_zone": "ZONE-NORTH-HDR",
+      "supersedes_ids": ["CL-CYCLE-B"],
+      "status": "SUPERSEDED",
+      "pressure_limit_mpa": 69.0,
+      "temp_limit_degc": 230.0,
+      "flow_limit_m3h": 255.0,
+      "published_utc": "2026-02-01T00:00:00Z",
+      "title": "北区干热岩压裂修订条文 C",
+      "body": "修订条文 C 引用 B 构成三元环，且自身已废止。"
+    }
+  ],
+  "overlapping_acl_windows": [
+    {
+      "clause_id": "CL-WIN-OLD",
+      "sop_id": "SOP-SOUTH-2026",
+      "sop_family": "SOUTH_FAULT_LIMIT",
+      "clause_slot": "FAULT_SLIP_CAP",
+      "well_zone": "ZONE-SOUTH-FAULT",
+      "required_clearance": 2,
+      "allowed_ops": ["REINJECTION"],
+      "status": "ACTIVE",
+      "effective_start_utc": "2026-05-01T00:00:00+08:00",
+      "effective_end_utc": "2026-06-15T12:00:00+08:00"
+    },
+    {
+      "clause_id": "CL-WIN-NEW",
+      "sop_id": "SOP-SOUTH-2026B",
+      "sop_family": "SOUTH_FAULT_LIMIT",
+      "clause_slot": "FAULT_SLIP_CAP",
+      "well_zone": "ZONE-SOUTH-FAULT",
+      "required_clearance": 2,
+      "allowed_ops": ["REINJECTION"],
+      "status": "ACTIVE",
+      "effective_start_utc": "2026-06-10T00:00:00Z",
+      "effective_end_utc": "2026-08-01T00:00:00Z"
+    }
+  ]
+}
